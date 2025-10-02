@@ -54,11 +54,68 @@ _model_cache = {
     "first_load_logged": False  # Track if we've logged the initial scan
 }
 
+def get_vibevoice_directories() -> List[str]:
+    """Get all possible vibevoice directories from ComfyUI paths including extra_model_paths
+    
+    Returns:
+        List of directory paths to search for vibevoice models
+    """
+    directories = []
+    
+    try:
+        import folder_paths
+        
+        # Method 1: Standard ComfyUI models directory - check both naming conventions
+        try:
+            models_dir = folder_paths.get_folder_paths("checkpoints")[0]
+            parent_dir = os.path.dirname(models_dir)
+            logger.debug(f"Base models directory: {models_dir}")
+            logger.debug(f"Parent directory: {parent_dir}")
+            
+            # Check for "vibevoice"
+            vibevoice_dir = os.path.join(parent_dir, "vibevoice")
+            if os.path.exists(vibevoice_dir):
+                directories.append(vibevoice_dir)
+                logger.debug(f"Found standard vibevoice directory: {vibevoice_dir}")
+            
+            # Check for "vibe_voice"
+            vibe_voice_dir = os.path.join(parent_dir, "vibe_voice")
+            if os.path.exists(vibe_voice_dir):
+                directories.append(vibe_voice_dir)
+                logger.debug(f"Found standard vibe_voice directory: {vibe_voice_dir}")
+                
+        except (IndexError, KeyError) as e:
+            logger.debug(f"Could not get standard checkpoints path: {e}")
+        
+        # Method 2: Check if folder_paths has direct entries for either name
+        for folder_name in ["vibevoice", "vibe_voice"]:
+            try:
+                paths = folder_paths.get_folder_paths(folder_name)
+                logger.debug(f"folder_paths.get_folder_paths('{folder_name}') returned: {paths}")
+                directories.extend(paths)
+            except (KeyError, AttributeError) as e:
+                logger.debug(f"No folder_paths entry for '{folder_name}': {e}")
+            
+    except ImportError:
+        logger.warning("Could not import folder_paths")
+    
+    # Remove duplicates while preserving order
+    seen = set()
+    unique_dirs = []
+    for d in directories:
+        normalized = os.path.normpath(d)
+        if normalized not in seen:
+            seen.add(normalized)
+            unique_dirs.append(d)
+    
+    logger.info(f"Discovered {len(unique_dirs)} vibevoice director{'y' if len(unique_dirs) == 1 else 'ies'}: {unique_dirs}")
+    return unique_dirs
+
 def get_available_models() -> List[Tuple[str, str]]:
-    """Scan models/vibevoice/ directory and return available models
+    """Scan all vibevoice directories and return available models
 
     Returns:
-        List of tuples (display_name, folder_path)
+        List of tuples (full_path, display_name)
     """
     import time
 
@@ -70,41 +127,63 @@ def get_available_models() -> List[Tuple[str, str]]:
         return _model_cache["models"]
 
     try:
-        import folder_paths
-        models_dir = folder_paths.get_folder_paths("checkpoints")[0]
-        vibevoice_dir = os.path.join(os.path.dirname(models_dir), "vibevoice")
-
-        if not os.path.exists(vibevoice_dir):
-            os.makedirs(vibevoice_dir, exist_ok=True)
-            logger.info(f"Created vibevoice models directory: {vibevoice_dir}")
+        # Get all vibevoice directories to search
+        vibevoice_dirs = get_vibevoice_directories()
+        
+        if not vibevoice_dirs:
+            logger.warning("No vibevoice directories found")
             _model_cache["models"] = []
             _model_cache["last_scan_time"] = current_time
             return []
 
-        # First, collect all valid model folders
-        valid_folders = []
-        logger.debug(f"Scanning vibevoice directory: {vibevoice_dir}")
-        for folder in os.listdir(vibevoice_dir):
-            folder_path = os.path.join(vibevoice_dir, folder)
+        # Collect all valid model folders with their full paths
+        # Store as dict: folder_name -> list of full paths
+        models_by_name = {}
+        
+        for vibevoice_dir in vibevoice_dirs:
+            if not os.path.exists(vibevoice_dir):
+                logger.debug(f"Directory does not exist: {vibevoice_dir}")
+                continue
+                
+            logger.debug(f"Scanning vibevoice directory: {vibevoice_dir}")
+            
+            try:
+                for folder in os.listdir(vibevoice_dir):
+                    folder_path = os.path.join(vibevoice_dir, folder)
 
-            # Skip hidden folders, loras, and non-directories
-            if folder.startswith(".") or folder == "loras" or not os.path.isdir(folder_path):
-                logger.debug(f"Skipping: {folder}")
+                    # Skip hidden folders, loras, and non-directories
+                    if folder.startswith(".") or folder == "loras" or not os.path.isdir(folder_path):
+                        logger.debug(f"Skipping: {folder}")
+                        continue
+
+                    logger.debug(f"Checking folder: {folder}")
+                    # Check if it's a valid model folder
+                    if is_valid_model_folder(folder_path):
+                        if folder not in models_by_name:
+                            models_by_name[folder] = []
+                        models_by_name[folder].append(folder_path)
+                    else:
+                        logger.debug(f"Folder {folder} is not a valid model folder")
+            except (PermissionError, OSError) as e:
+                logger.warning(f"Cannot access directory {vibevoice_dir}: {e}")
                 continue
 
-            logger.debug(f"Checking folder: {folder}")
-            # Check if it's a valid model folder
-            if is_valid_model_folder(folder_path):
-                valid_folders.append(folder)
-            else:
-                logger.debug(f"Folder {folder} is not a valid model folder")
-
-        # Now transform folder names with duplicate detection
+        # Now build the final list with display names
+        all_folder_names = list(models_by_name.keys())
         models = []
-        for folder in valid_folders:
-            display_name = transform_folder_name(folder, valid_folders)
-            models.append((folder, display_name))
-            logger.debug(f"Found model: {display_name} in folder: {folder}")
+        
+        for folder_name, paths in models_by_name.items():
+            # Use the first path found for this model
+            folder_path = paths[0]
+            display_name = transform_folder_name(folder_name, all_folder_names)
+            
+            # Store full path instead of just folder name
+            models.append((folder_path, display_name))
+            logger.debug(f"Found model: {display_name} at {folder_path}")
+            
+            # Log if model exists in multiple locations
+            if len(paths) > 1:
+                logger.info(f"Model '{display_name}' found in multiple locations, using: {folder_path}")
 
         # Sort by display name for consistent ordering
         models.sort(key=lambda x: x[1])
@@ -112,8 +191,8 @@ def get_available_models() -> List[Tuple[str, str]]:
         # Only log on first scan to avoid spam
         if not _model_cache["first_load_logged"]:
             if not models:
-                logger.warning("No valid models found in vibevoice directory")
-                logger.info(f"Please download models to: {vibevoice_dir}")
+                logger.warning("No valid models found in any vibevoice directory")
+                logger.info(f"Searched directories: {vibevoice_dirs}")
             else:
                 # Single summary message instead of individual logs
                 logger.info(f"Found {len(models)} VibeVoice model(s) available")
@@ -288,16 +367,21 @@ def find_model_files_path(model_folder: str) -> Optional[str]:
     """Find the actual path containing model files
 
     Args:
-        model_folder: Name of the folder in vibevoice directory
+        model_folder: Full path to model folder OR just folder name (for backward compatibility)
 
     Returns:
         Path to the directory containing model files, or None
     """
     try:
-        import folder_paths
-        models_dir = folder_paths.get_folder_paths("checkpoints")[0]
-        vibevoice_dir = os.path.join(os.path.dirname(models_dir), "vibevoice")
-        base_path = os.path.join(vibevoice_dir, model_folder)
+        # Check if model_folder is already a full path
+        if os.path.isabs(model_folder) and os.path.exists(model_folder):
+            base_path = model_folder
+        else:
+            # Legacy behavior: treat as folder name and search for it
+            import folder_paths
+            models_dir = folder_paths.get_folder_paths("checkpoints")[0]
+            vibevoice_dir = os.path.join(os.path.dirname(models_dir), "vibevoice")
+            base_path = os.path.join(vibevoice_dir, model_folder)
 
         # Use recursive search to find model files
         result = find_model_files_path_recursive(base_path)
@@ -313,39 +397,63 @@ def find_model_files_path(model_folder: str) -> Optional[str]:
         logger.error(f"Error finding model files: {e}")
         return None
 
-def find_qwen_tokenizer_path(comfyui_models_dir: str) -> Optional[str]:
+def find_qwen_tokenizer_path(comfyui_models_dir: Optional[str] = None) -> Optional[str]:
     """Find Qwen tokenizer using priority system
 
     Priority:
-    1. ComfyUI/models/vibevoice/tokenizer/
-    2. ComfyUI/models/vibevoice/models--Qwen--Qwen2.5-1.5B/
-    3. HuggingFace cache (if exists)
+    1. All vibevoice directories (from extra_model_paths and standard locations):
+       - vibevoice/tokenizer/
+       - vibevoice/models--Qwen--Qwen2.5-1.5B/
+    2. HuggingFace cache (if exists)
+
+    Args:
+        comfyui_models_dir: Optional legacy parameter for backward compatibility
 
     Returns:
         Path to tokenizer directory or None
     """
-    # Priority 1: Check tokenizer folder
-    tokenizer_dir = os.path.join(comfyui_models_dir, "tokenizer")
-    if os.path.exists(tokenizer_dir):
-        # Check if it contains tokenizer files
-        required_files = ["tokenizer_config.json", "vocab.json", "merges.txt"]
-        if all(os.path.exists(os.path.join(tokenizer_dir, f)) for f in required_files):
-            logger.info(f"Found Qwen tokenizer in: {tokenizer_dir}")
-            return tokenizer_dir
+    search_dirs = []
+    
+    # Get all vibevoice directories
+    vibevoice_dirs = get_vibevoice_directories()
+    
+    # If legacy parameter provided, add it for backward compatibility
+    if comfyui_models_dir:
+        search_dirs.append(comfyui_models_dir)
+    
+    # Add all vibevoice directories
+    search_dirs.extend(vibevoice_dirs)
+    
+    logger.debug(f"Searching for Qwen tokenizer in directories: {search_dirs}")
+    
+    # Priority 1: Check tokenizer folder in each directory
+    for base_dir in search_dirs:
+        tokenizer_dir = os.path.join(base_dir, "tokenizer")
+        logger.debug(f"Checking tokenizer directory: {tokenizer_dir}")
+        if os.path.exists(tokenizer_dir):
+            # Check if it contains tokenizer files
+            required_files = ["tokenizer_config.json", "vocab.json", "merges.txt"]
+            if all(os.path.exists(os.path.join(tokenizer_dir, f)) for f in required_files):
+                logger.info(f"Found Qwen tokenizer in: {tokenizer_dir}")
+                return tokenizer_dir
+            else:
+                missing = [f for f in required_files if not os.path.exists(os.path.join(tokenizer_dir, f))]
+                logger.debug(f"Tokenizer directory exists but missing files: {missing}")
 
-    # Priority 2: Check models--Qwen--Qwen2.5-1.5B folder
-    qwen_model_dir = os.path.join(comfyui_models_dir, "models--Qwen--Qwen2.5-1.5B")
-    if os.path.exists(qwen_model_dir):
-        # Check snapshots folder
-        snapshots_dir = os.path.join(qwen_model_dir, "snapshots")
-        if os.path.exists(snapshots_dir):
-            for snapshot in os.listdir(snapshots_dir):
-                snapshot_path = os.path.join(snapshots_dir, snapshot)
-                if os.path.isdir(snapshot_path):
-                    # Check if it contains tokenizer files
-                    if os.path.exists(os.path.join(snapshot_path, "tokenizer_config.json")):
-                        logger.info(f"Found Qwen tokenizer in model cache: {snapshot_path}")
-                        return snapshot_path
+    # Priority 2: Check models--Qwen--Qwen2.5-1.5B folder in each directory
+    for base_dir in search_dirs:
+        qwen_model_dir = os.path.join(base_dir, "models--Qwen--Qwen2.5-1.5B")
+        if os.path.exists(qwen_model_dir):
+            # Check snapshots folder
+            snapshots_dir = os.path.join(qwen_model_dir, "snapshots")
+            if os.path.exists(snapshots_dir):
+                for snapshot in os.listdir(snapshots_dir):
+                    snapshot_path = os.path.join(snapshots_dir, snapshot)
+                    if os.path.isdir(snapshot_path):
+                        # Check if it contains tokenizer files
+                        if os.path.exists(os.path.join(snapshot_path, "tokenizer_config.json")):
+                            logger.info(f"Found Qwen tokenizer in model cache: {snapshot_path}")
+                            return snapshot_path
 
     # Priority 3: Check HuggingFace cache
     hf_cache_paths = [
@@ -366,6 +474,7 @@ def find_qwen_tokenizer_path(comfyui_models_dir: str) -> Optional[str]:
                                 logger.info(f"Found Qwen tokenizer in HF cache: {snapshot_path}")
                                 return snapshot_path
 
+    logger.warning(f"Qwen tokenizer not found in any of the searched directories: {search_dirs}")
     return None
 
 def detect_model_quantization(model_path: str) -> Optional[str]:
@@ -1136,6 +1245,9 @@ class BaseVibeVoiceNode:
                 # Pre-check for Qwen tokenizer - REQUIRED
                 tokenizer_path = find_qwen_tokenizer_path(comfyui_models_dir)
                 if not tokenizer_path:
+                    # Get all search directories for better error message
+                    vibevoice_dirs = get_vibevoice_directories()
+                    
                     # Tokenizer is required - fail early with clear instructions
                     logger.error("="*60)
                     logger.error("QWEN TOKENIZER NOT FOUND!")
@@ -1144,16 +1256,19 @@ class BaseVibeVoiceNode:
                     logger.error("To fix this, please download the tokenizer:")
                     logger.error("1. Download from: https://huggingface.co/Qwen/Qwen2.5-1.5B/tree/main")
                     logger.error("   Required files: tokenizer_config.json, vocab.json, merges.txt, tokenizer.json")
-                    logger.error("2. Place files in ONE of these locations (in order of priority):")
-                    logger.error(f"   - {os.path.join(comfyui_models_dir, 'tokenizer')}/ (RECOMMENDED)")
-                    logger.error(f"   - {os.path.join(comfyui_models_dir, 'models--Qwen--Qwen2.5-1.5B')}/snapshots/[hash]/")
+                    logger.error("2. Place files in a 'tokenizer' subfolder in ANY of these locations:")
+                    for vv_dir in vibevoice_dirs:
+                        logger.error(f"   - {os.path.join(vv_dir, 'tokenizer')}/")
                     logger.error("3. Restart ComfyUI and try again")
                     logger.error("="*60)
+                    
+                    # Build error message with all possible locations
+                    locations_msg = "\n".join([f"  - {os.path.join(d, 'tokenizer')}/" for d in vibevoice_dirs])
                     raise Exception(
                         "Qwen tokenizer not found. Please download it manually.\n"
                         "Download from: https://huggingface.co/Qwen/Qwen2.5-1.5B/tree/main\n"
                         "Required files: tokenizer_config.json, vocab.json, merges.txt, tokenizer.json\n"
-                        f"Place files in: {os.path.join(comfyui_models_dir, 'tokenizer')}/"
+                        f"Place files in a 'tokenizer' subfolder in any of:\n{locations_msg}"
                     )
 
                 # Validate that all required tokenizer files exist
