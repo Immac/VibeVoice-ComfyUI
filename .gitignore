@@ -1,0 +1,80 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+.eggs/
+*.egg-info/
+*.egg
+pip-wheel-metadata/
+pip-log.txt
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Environment / tooling
+.python-version
+
+# Installer logs
+pip-log.txt
+
+# Unit test / coverage reports
+.coverage
+.coverage.*
+htmlcov/
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.cache/
+pytest_cache/
+.pytest_cache/
+.hypothesis/
+
+# Type checking / static analysis
+.mypy_cache/
+.pyre/
+.pytype/
+
+# Tox / Nox
+.tox/
+.nox/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Translations
+*.mo
+*.pot
+
+# Logs
+*.log
+
+# Django / Flask (optional, remove if not needed)
+*.sqlite3
+instance/
+*.pyc
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Profiling
+profile_default/
+*.prof
+
+# IDE / Editor (optional)
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
